@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=TagForge
+GenericName=Music Tag Repair
+GenericName[cs]=Oprava ID3 tagů
+Comment=Identify music and repair its tags
+Comment[cs]=Rozpozná hudbu a opraví její tagy
+Exec=tagforge %F
+Icon=tagforge
+Terminal=false
+StartupNotify=true
+Categories=AudioVideo;Audio;AudioVideoEditing;
+MimeType=audio/mpeg;audio/mp4;audio/x-m4a;audio/flac;audio/x-flac;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/x-ms-wma;inode/directory;
+Keywords=id3;tag;mp3;music;
+Keywords[cs]=id3;tagy;značky;mp3;hudba;
+StartupWMClass=tagforge

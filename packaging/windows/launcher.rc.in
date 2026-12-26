@@ -1,0 +1,26 @@
+#pragma code_page(65001)
+#include <windows.h>
+1 ICON "tagforge.ico"
+1 24 "launcher.manifest"
+1 VERSIONINFO
+FILEVERSION @NUM@
+PRODUCTVERSION @NUM@
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040504B0"
+    BEGIN
+      VALUE "CompanyName", "Marek Chromý"
+      VALUE "FileDescription", "TagForge"
+      VALUE "FileVersion", "@VERSION@"
+      VALUE "LegalCopyright", "GPL-3.0-or-later"
+      VALUE "OriginalFilename", "TagForge.exe"
+      VALUE "ProductName", "TagForge"
+      VALUE "ProductVersion", "@VERSION@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0405, 1200
+  END
+END

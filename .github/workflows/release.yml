@@ -1,0 +1,70 @@
+name: Release
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["README.md"]
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  QT_QPA_PLATFORM: offscreen
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q rpm nsis gcc-mingw-w64-x86-64 ffmpeg python3-mutagen python3-pyqt6 python3-pyqt6.qtsvg libchromaprint-tools
+      - run: python3 tests/test_core.py
+      - run: bash build.sh
+      - run: |
+          sudo apt-get install -y -q ./dist/*.deb
+          tagforge --selftest
+      - uses: actions/upload-artifact@v4
+        with: { name: dist, path: dist/* }
+  fedora:
+    needs: build
+    runs-on: ubuntu-latest
+    container: fedora:44
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: dist, path: dist }
+      - run: |
+          dnf install -y ./dist/*.rpm
+          tagforge --selftest
+  windows:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: dist, path: dist }
+      - name: Instalace a zkouška programu
+        shell: pwsh
+        env: { TAGFORGE_SELFTEST_LOG: "selftest.log" }
+        run: |
+          $s = Start-Process (Get-Item dist\*-setup.exe).FullName -ArgumentList "/S" -Wait -PassThru
+          if ($s.ExitCode) { throw "instalator: $($s.ExitCode)" }
+          $p = Start-Process "$env:ProgramFiles\TagForge\TagForge.exe" -ArgumentList "--selftest" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "program neskoncil" }
+          Get-Content selftest.log -ErrorAction SilentlyContinue
+          Get-Content "$env:LOCALAPPDATA\TagForge\chyby.log" -ErrorAction SilentlyContinue
+          if ($p.ExitCode) { throw "selftest: $($p.ExitCode)" }
+  release:
+    needs: [build, fedora, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: dist, path: dist }
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          overwrite_files: true
+          body: |
+            Oprava ID3 tagů podle zvuku i textu.
+
+            - **Fedora:** `sudo dnf install ./tagforge-*.rpm`
+            - **Debian, Ubuntu, Kubuntu:** `sudo apt install ./tagforge_*.deb`
+            - **Windows 10/11:** `TagForge-*-setup.exe`, bez instalace `TagForge-*-portable.zip`
