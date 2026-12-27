@@ -5,6 +5,9 @@ Jednoduchá aplikace pro Linux a Windows, která rozpozná hudbu a opraví její
 1. Přidejte složku nebo soubory (tlačítkem, přetažením, nebo z nabídky v Dolphinu a Průzkumníku).
 2. TagForge skladby rozpozná. Do souborů zatím nic nezapisuje, změny jsou v tabulce barevně.
 3. Klikněte na **Opravit rozpoznané**, **Opravit vybrané**, **Opravit vše**, nebo jděte jednu po druhé přes **Opravit a další**.
+   Rozpoznané jsou shody od 80 %.
+4. Co databáze nenašly, ale má špatný text, je v **K vyčištění**. Tlačítko **Vyčistit a opravit** text spraví, skladbu znovu
+   a důkladněji vyhledá a shodu od 80 % rovnou zapíše.
 
 Každou opravu jde vrátit, i po restartu aplikace.
 

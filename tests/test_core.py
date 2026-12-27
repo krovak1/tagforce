@@ -164,6 +164,24 @@ h, c, _e = I.identify(make("b/zzz.mp3", title="Cosi", artist="Kdosi"))
 eq(c, [])
 h, c, _e = I.identify(make("b/q2.mp3", title="Pøíbìh", artist="Vìra"))
 eq((c[0]["title"], c[0]["artist"]), ("Příběh", "Věra"))
+# od 80 % mezi rozpoznané, ale jiná skladba stejného interpreta ne
+eq(I.AUTO, .8)
+Q = {"artist": "Olympic", "title": "Jasná zpráva", "dirs": [], "duration": 200}
+assert I._score(Q, "Olympic", "Jasná zpráva", 215) >= .8 and I._score(Q, "Olympik", "Jasna zprava", 201) >= .8
+for t in ("Jasná páka", "Krásná neznámá", "Slzy tvý mámy", "Dej mi víc své lásky"):
+    assert I._score(Q, "Olympic", t, 200) < .8, t
+assert I._score(Q, "Arakain", "Jasná zpráva", 200) < .8
+# důkladnější hledání po vyčištění
+eq([(x["artist"], x["title"]) for x in I.looser({"artist": "Kabát feat. Někdo", "title": "Pohoda (z alba Dole v dole)"})], [("Kabát", "Pohoda"), ("", "Pohoda"), ("", "Kabát Pohoda")])
+eq(I.looser({"artist": "Kabát", "title": "Pohoda (Live 2003)"})[0]["title"], "Pohoda (Live 2003)")
+p = make("b/deep.mp3", title="Pohoda (z alba Dole v dole)", artist="Kabát feat. Dalibor Neznámý Dlouhý")
+real = I._musicbrainz
+I._musicbrainz = lambda q: [I._result(r, I._score(q, "Kabát", "Pohoda", 12), "text") for r in [mbrec("Pohoda", "Kabát", "Dole v dole")] if "(" not in q["title"]]
+_h, c, _e = I.identify(p)
+eq(c, [])
+_h, c, _e = I.identify(p, deep=True)
+eq((c[0]["artist"], c[0]["title"], c[0]["score"] >= .8), ("Kabát", "Pohoda", True))
+I._musicbrainz = real
 # plné datum v souboru se po vrácení nezkrátí
 p = make("b/d.mp3", title="A", artist="B", year="1999-05-01")
 h = tags.raw(p)

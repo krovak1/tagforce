@@ -1,5 +1,5 @@
 Name:           tagforge
-Version:        1.0.1
+Version:        1.1.0
 Release:        1%{?dist}
 Summary:        TagForge – oprava ID3 tagů podle zvuku i textu
 License:        GPL-3.0-or-later
@@ -32,6 +32,10 @@ gtk-update-icon-cache -q %{_datadir}/icons/hicolor 2>/dev/null || :
 update-desktop-database -q 2>/dev/null || :
 
 %changelog
+* Sun Dec 27 2026 Marek Chromý <marekchromy@seznam.cz> - 1.1.0-1
+- Vyčistit a opravit: po vyčištění textu se skladba znovu a důkladněji vyhledá
+- Mezi rozpoznané patří shody od 80 %
+
 * Sat Dec 26 2026 Marek Chromý <marekchromy@seznam.cz> - 1.0.1-1
 - Tlačítko AcoustID ukazuje, jestli je nastavený osobní klíč
 

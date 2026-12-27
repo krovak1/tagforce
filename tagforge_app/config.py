@@ -1,5 +1,5 @@
 """Konstanty aplikace."""
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 APP_NAME = "TagForge"
 APP_ID = "tagforge"
 REPO = "krovak1/tagforce"

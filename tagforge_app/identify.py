@@ -25,7 +25,8 @@ ACOUSTID = "https://api.acoustid.org/v2/"
 MB = "https://musicbrainz.org/ws/2/"
 DEEZER = "https://api.deezer.com/"
 COVERS = "https://coverartarchive.org/release-group/"
-AUTO = .9           # od téhle jistoty je skladba „rozpoznaná“
+AUTO = .8           # od téhle jistoty je skladba „rozpoznaná“ a opraví se s ostatními
+SURE = .9           # od téhle jistoty podle zvuku se už nehledá i podle textu
 NOWIN = {"creationflags": 0x08000000} if os.name == "nt" else {}
 FIELDS = ("artist", "title", "album", "albumartist", "year", "trackno", "genre")
 
@@ -403,7 +404,7 @@ def by_sound(path, q, step):
             # v souboru je napsaná úplně jiná skladba, než jaká hraje: ať to potvrdí člověk
             same = max(alike(q["title"], r["title"]), _artist_alike(q["artist"], r["artist"]))
             if same < .5:
-                r.update(score=.85, note="Zvuk neodpovídá tagům v souboru, zkontrolujte ho poslechem.")
+                r.update(score=.75, note="Zvuk neodpovídá tagům v souboru, zkontrolujte ho poslechem.")
         out.append(r)
     return out
 
@@ -416,12 +417,24 @@ def _fuzzy(field, text):
     return f"{field}:({' '.join(w + ('~2' if len(w) > 7 else '~1') if len(w) > 3 else w for w in ws)})" if ws else ""
 
 
+def _same(a, b):
+    """Stejný název až na překlepy: každé delší slovo má v druhém názvu podobné. „Jasná zpráva“ není „Jasná páka“."""
+    ws = fold(b).split()
+    joined = "".join(ws)
+    return alike(a, b) >= .7 and all(
+        w in joined or max((difflib.SequenceMatcher(None, w, x, False).ratio() for x in ws), default=0) >= .72
+        for w in fold(a).split() if len(w) > 3)
+
+
 def _score(q, artist, title, dur):
     ta, tt = q["artist"], q["title"]
     if ta:
         s = .5 * alike(tt, title) + .5 * _artist_alike(ta, artist)
         swap = .5 * alike(ta, title) + .5 * _artist_alike(tt, artist) - .03       # „Název - Interpret“ obráceně
         s = max(s, swap)
+        # jiná skladba od stejného interpreta (nebo naopak) nesmí projít jen díky druhé polovině a délce
+        if not (_same(tt, title) and _artist_alike(ta, artist) >= .7 or _same(ta, title) and _artist_alike(tt, artist) >= .7):
+            s = min(s, AUTO - .06)
     else:
         s = .5 * alike(tt, title) + .18
         if any(_artist_alike(d, artist) > .88 for d in q["dirs"]):    # interpret je ve jméně složky
@@ -429,7 +442,7 @@ def _score(q, artist, title, dur):
         s = max(s, alike(tt, f"{artist} {title}") - .03)               # „Interpret Název“ bez pomlčky
     if dur and q["duration"]:
         gap = abs(dur - q["duration"])
-        s += .04 if gap <= 3 else -min(.45, (gap - 3) / 40)
+        s += .04 if gap <= 3 else -min(.45, (gap - 3) / 60)
     else:
         s -= .12
     return min(.99, s)
@@ -495,6 +508,44 @@ def by_text(q, step):
             break
     if not found and errs:
         raise errs[0]
+    return _best(found)
+
+
+def looser(q):
+    """Volnější podoby hledaného textu: bez hostů, bez závorek a jen podle názvu. Živé verze a remixy zůstávají, jsou to jiné nahrávky."""
+    feat = r"\s*[(\[]?\b(feat|ft|featuring|vs)\b\.?.*$"
+    title = re.sub(feat, "", q["title"], flags=re.I)
+    title = re.sub(r"\s*[(\[](?![^)\]]*\b(live|živě|koncert|remix|mix|edit|acoustic|akustick|unplugged|demo|instrumental|karaoke|cover)[^)\]]*[)\]])[^)\]]*[)\]]",
+                   "", title, flags=re.I).strip()
+    artist = re.split(r"\s*(?:,|;|/|&|\+)\s*", re.sub(feat, "", q["artist"], flags=re.I))[0].strip()
+    out = []
+    for a, t in ((artist, title), ("", title), ("", f"{artist} {title}".strip())):
+        if t and (a, t) != (q["artist"], q["title"]) and (a, t) not in out:
+            out.append((a, t))
+    return [dict(q, artist=a, title=t) for a, t in out]
+
+
+def by_text_deep(q, step):
+    """Druhý pokus pro vyčištěné skladby: běžné hledání, a když nestačí, volnější."""
+    found, err = [], None
+    for x in [q, *looser(q)]:
+        try:
+            for r in by_text(x, step):
+                if q["artist"] and not x["artist"]:      # hledalo se bez interpreta: rozhodne, jestli sedí i ten
+                    a = _artist_alike(q["artist"], r["artist"])
+                    if a > .75:
+                        r["score"] = round(min(.95, r["score"] + .25 * a), 2)
+                found.append(r)
+        except IdentifyError as e:
+            err = err or e
+        if found and max(r["score"] for r in found) >= AUTO:
+            break
+    if not found and err:
+        raise err
+    return _best(found)
+
+
+def _best(found):
     out, seen = [], set()
     for r in sorted(found, key=lambda r: -(r["score"] + (.03 if r["how"] == "text" else 0))):
         k = (fold(r["title"]), fold(r["artist"]))
@@ -519,20 +570,20 @@ def settle(r, q):
     return r
 
 
-def identify(path, step=lambda s: None):
-    """(co je v souboru, [návrhy od nejlepšího], poznámka o chybě)"""
+def identify(path, step=lambda s: None, deep=False):
+    """(co je v souboru, [návrhy od nejlepšího], poznámka o chybě). deep = po vyčištění znovu a volněji, jen podle textu."""
     have, q = current(path)
     found, err = [], ""
-    if not sound_off:
+    if not sound_off and not deep:
         try:
             found = by_sound(path, q, step)
         except IdentifyError as e:
             err = "" if str(e) in ("user", "key") else str(e)
         except (subprocess.TimeoutExpired, OSError) as e:
             err = f"Otisk zvuku: {e}"
-    if not found or found[0]["score"] < AUTO and "note" not in found[0]:
+    if not found or found[0]["score"] < SURE and "note" not in found[0]:
         try:
-            text = by_text(q, step)
+            text = (by_text_deep if deep else by_text)(q, step)
             if found and text:      # zvuk a text se shodnou: jistota
                 a, b = found[0], text[0]
                 if alike(a["title"], b["title"]) > .85 and _artist_alike(a["artist"], b["artist"]) > .85:
@@ -566,6 +617,7 @@ def cover(r):
 def changes(have, r, keep=False):
     """Co se v souboru změní. keep = přepsat jen prázdná a zástupná pole."""
     out = {}
+    keep = keep and r.get("how") != "clean"         # vyčištění mění právě to, co je vyplněné špatně
     for k in FIELDS:
         new, old = str(r.get(k) or "").strip(), str(have.get(k) or "")
         if k == "trackno" and new == "0":

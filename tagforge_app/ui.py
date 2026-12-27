@@ -27,7 +27,7 @@ NAMES = {"artist": "Interpret", "title": "Název", "album": "Album", "year": "Ro
 COLS = ("", "Soubor", "Interpret", "Název", "Album", "Rok", "Stav")
 CELLS = {2: "artist", 3: "title", 4: "album", 5: "year"}
 HOW = {"sound": "podle zvuku", "text": "podle textu, MusicBrainz", "deezer": "podle textu, Deezer", "clean": "jen vyčištěný text"}
-FILTERS = (("all", "Vše"), ("ok", "Rozpoznané"), ("check", "Ke kontrole"), ("bad", "Nenalezené"), ("done", "Hotové"))
+FILTERS = (("all", "Vše"), ("ok", "Rozpoznané"), ("check", "Ke kontrole"), ("clean", "K vyčištění"), ("bad", "Nenalezené"), ("done", "Hotové"))
 GROUP = {"ok": "ok", "check": "check", "none": "bad", "error": "bad", "done": "done", "same": "done"}
 PARALLEL = 3
 
@@ -36,6 +36,15 @@ class Row:
     def __init__(self, path):
         self.path, self.state, self.note = path, "wait", ""
         self.have, self.cands, self.r = {}, [], None
+        self.first = (None, [])     # návrh před vyčištěním, kvůli vrácení
+        self.log = ""           # vyčištěno a znovu se hledá: záloha, do které patří i následná oprava
+
+    def dirty(self):
+        """Databáze nic nenašly, jde jen vyčistit text."""
+        return self.state == "check" and bool(self.r) and self.r["how"] == "clean" and not self.r.get("mine")
+
+    def group(self):
+        return "clean" if self.dirty() else GROUP.get(self.state)
 
 
 class Tint(QStyledItemDelegate):
@@ -243,7 +252,7 @@ class Window(QMainWindow):
         for k, n, tip in (("cover", "Doplnit obal", "Stáhne obal alba, když v souboru žádný není"),
                           ("rename", "Přejmenovat soubory", "Interpret - Název.mp3"),
                           ("keep", "Jen doplnit chybějící", "Vyplněné údaje nechá být, přepíše jen prázdné a „No Title“"),
-                          ("auto", "Rozpoznané zapisovat rovnou", "Jisté shody se uloží hned po rozpoznání")):
+                          ("auto", "Rozpoznané zapisovat rovnou", "Shody od 80 % se uloží hned po rozpoznání")):
             c = QCheckBox(n)
             c.setToolTip(tip)
             c.setChecked(store.get(k))
@@ -255,8 +264,10 @@ class Window(QMainWindow):
         self.b_undo = button("Vrátit poslední opravu", "restore", self.undo, tip="Vrátí původní tagy i názvy souborů")
         self.b_all = button("Opravit vše", "check", lambda: self.fix("all"), tip="Všechny návrhy včetně nejistých")
         self.b_sel = button("Opravit vybrané", "check", lambda: self.fix("sel"), tip="Zaškrtnuté, nebo označené řádky")
-        self.b_ok = button("Opravit rozpoznané", "magic", lambda: self.fix("ok"), "Primary", tip="Jen jisté shody")
-        v.addLayout(Flow(self.b_undo, None, self.b_all, self.b_sel, self.b_ok, stretch=False))
+        self.b_clean = button("Vyčistit a opravit", "edit", lambda: self.fix("clean"),
+                              tip="Spraví rozbitý text, pak skladbu znovu a důkladněji vyhledá. Shodu od 80 % rovnou zapíše.")
+        self.b_ok = button("Opravit rozpoznané", "magic", lambda: self.fix("ok"), "Primary", tip="Shody od 80 %")
+        v.addLayout(Flow(self.b_undo, None, self.b_clean, self.b_all, self.b_sel, self.b_ok, stretch=False))
         for k, fn in (("Ctrl+O", self.add_dir), ("Ctrl+Shift+O", self.add_files), ("Ctrl+Z", self.undo)):
             QShortcut(QKeySequence(k), self, fn)
 
@@ -442,7 +453,7 @@ class Window(QMainWindow):
                     if self.closing:
                         raise identify.IdentifyError("zavřeno")
                     self.stage.emit(row, s)
-                return identify.identify(row.path, step)
+                return identify.identify(row.path, step, bool(row.log))
 
             def ok(x, row=row):
                 row.have, row.cands, row.note = x
@@ -461,10 +472,16 @@ class Window(QMainWindow):
             if not failed:
                 row.r, row.state = dict(row.cands[0]) if row.cands else None, "none"
                 self.judge(row)
+            log, row.log = row.log, ""
+            if log and (row.state in ("none", "same", "error") or row.dirty()):
+                row.note = f"Vyčištěno, ale nedohledáno: {row.note}" if row.note else "Vyčištěno, v databázích není."
+                row.state = "done"
+            elif log and row.state == "ok":
+                self.write([row], auto=True, log=log)
             self.paint(row)
             if row is self.cur:
                 self.show_row(self.index(row))
-            if store.get("auto") and row.state == "ok":
+            if store.get("auto") and row.state == "ok" and not log:
                 self.write([row], auto=True)
         self.pump()
 
@@ -488,7 +505,8 @@ class Window(QMainWindow):
 
     def stop(self):
         for r in self.queue:
-            r.state, r.note = "none", "Zastaveno"
+            r.state, r.note = ("done", "Vyčištěno, dohledávání zastaveno.") if r.log else ("none", "Zastaveno")
+            r.log = ""
             self.paint(r)
         self.total -= len(self.queue)
         self.queue.clear()
@@ -531,11 +549,11 @@ class Window(QMainWindow):
         how = {"sound": "zvuk", "text": "text", "deezer": "text"}.get(r.get("how"), "")
         s, col = {"wait": ("čeká", "muted"), "run": ("hledám…", "muted"), "writing": ("zapisuji…", "accent"),
                   "ok": (f"✔ {pct} {how}" if not r.get("mine") else "✔ upraveno", "ok"),
-                  "same": ("✔ v pořádku", "muted"), "done": ("✔ opraveno", "ok"),
-                  "check": (f"? {pct} {how}" if how else "? jen vyčištěno", "warn"),
+                  "same": ("✔ v pořádku", "muted"), "done": ("✔ vyčištěno" if row.note else "✔ opraveno", "ok"),
+                  "check": (f"? {pct} {how}" if how else "k vyčištění", "warn"),
                   "none": ("nenalezeno", "muted"), "error": ("chyba", "danger")}[row.state]
         self.cell(i, 6, s, col, " · ".join(x for x in (HOW.get(r.get("how"), ""), r.get("note", ""), row.note) if x) or s)
-        self.t.setRowHidden(i, self.flt != "all" and GROUP.get(row.state) != self.flt)
+        self.t.setRowHidden(i, self.flt != "all" and row.group() != self.flt)
 
     def later(self):
         if not self.ref_timer.isActive():
@@ -549,13 +567,15 @@ class Window(QMainWindow):
             rs = self.checked() or [self.rows[i.row()] for i in self.t.selectionModel().selectedRows()]
         else:
             rs = self.rows
+        if kind == "clean":
+            return [r for r in rs if r.dirty()]
         return [r for r in rs if r.r and (r.state == "ok" or kind != "ok" and r.state == "check")]
 
     def refresh(self):
         n = {k: 0 for k, _n in FILTERS}
         n["all"] = len(self.rows)
         for r in self.rows:
-            g = GROUP.get(r.state)
+            g = r.group()
             if g:
                 n[g] += 1
         for k, name in FILTERS:
@@ -570,7 +590,7 @@ class Window(QMainWindow):
         self.b_again.setVisible(not busy and n["bad"] > 0)
         off = identify.sound_off or ("" if identify.fpcalc() else "fpcalc")
         self.info.setText(("Zapisuji…" if self.writing else f"Rozpoznávám {self.finished} z {self.total}" if busy else
-                           "Hotovo. Zkontrolujte návrhy a klikněte na Opravit." if n["ok"] or n["check"] else "")
+                           "Hotovo. Zkontrolujte návrhy a klikněte na Opravit." if n["ok"] or n["check"] or n["clean"] else "")
                           + (" Podle zvuku teď nejde, hledám podle textu." if off and self.rows else ""))
         nokey = not store.user_key()
         self.b_key.setText(" AcoustID: chybí fpcalc" if off == "fpcalc" else " AcoustID: nastavit klíč" if nokey else
@@ -578,11 +598,11 @@ class Window(QMainWindow):
         self.b_key.setIcon(theme.icon("alert", T["warn"]) if off or nokey else theme.tinted("waves"))
         self.b_key.setToolTip("Chybí program fpcalc: nainstalujte balíček chromaprint-tools (Ubuntu: libchromaprint-tools)" if off == "fpcalc"
                               else "Rozpoznávání podle zvuku. Klikněte pro nastavení osobního klíče AcoustID.")
-        for b, kind, name in ((self.b_ok, "ok", "Opravit rozpoznané"), (self.b_sel, "sel", "Opravit vybrané"), (self.b_all, "all", "Opravit vše")):
+        for b, kind, name in ((self.b_clean, "clean", "Vyčistit a opravit"), (self.b_ok, "ok", "Opravit rozpoznané"), (self.b_sel, "sel", "Opravit vybrané"), (self.b_all, "all", "Opravit vše")):
             c = len(self.pickable(kind))
             b.setText(f" {name}" + (f" ({c})" if c else ""))
             b.setEnabled(bool(c) and not self.writing)
-        self.b_undo.setEnabled(not self.writing and bool(store.undo_list()))
+        self.b_undo.setEnabled(not self.writing and not any(r.log for r in self.rows) and bool(store.undo_list()))
         self.b_clear.setEnabled(bool(self.rows) and not self.writing)
         self.b_next.setEnabled(bool(self.cur and self.cur.r and self.cur.state in ("ok", "check")) and not self.writing)
 
@@ -591,7 +611,7 @@ class Window(QMainWindow):
         for x, c in self.chips.items():
             c.setChecked(x == k)
         for i, r in enumerate(self.rows):
-            self.t.setRowHidden(i, k != "all" and GROUP.get(r.state) != k)
+            self.t.setRowHidden(i, k != "all" and r.group() != k)
         self.later()
 
     def check_all(self, col):
@@ -642,7 +662,9 @@ class Window(QMainWindow):
                 self.combo.setCurrentIndex(j)
         s = r.get("note") or (f"Nalezeno {HOW[r['how']]}." if r.get("how") in HOW else "")
         if row and row.state == "done":
-            s = "Opraveno."
+            s = "" if row.note else "Opraveno."
+        elif row and row.dirty():
+            s = "V databázích zatím nenalezeno. Vyčistit a opravit spraví text a zkusí hledat znovu."
         elif row and not r:
             s = {"wait": "Čeká na rozpoznání.", "run": "Rozpoznávám…"}.get(row.state, "V databázích není. Údaje můžete napsat ručně.")
         self.hint.setText(" ".join(x for x in (s, row.note if row else "") if x))
@@ -709,7 +731,7 @@ class Window(QMainWindow):
         m = QMenu(self)
         m.setWindowFlags(m.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
         m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        a = m.addAction(theme.tinted("check"), "Opravit tuto skladbu", lambda: self.write([row]))
+        a = m.addAction(theme.tinted("check"), "Vyčistit a opravit" if row.dirty() else "Opravit tuto skladbu", lambda: self.write([row]))
         a.setEnabled(bool(row.r) and row.state in ("ok", "check") and not self.writing)
         a = m.addAction(theme.tinted("update"), "Rozpoznat znovu", lambda: self.enqueue([row]))
         a.setEnabled(row.state not in ("wait", "run", "writing"))
@@ -733,7 +755,7 @@ class Window(QMainWindow):
         rs = self.pickable(kind)
         unsure = sum(r.state == "check" for r in rs)
         if kind == "all" and unsure:
-            q = QMessageBox(QMessageBox.Icon.Question, APP_NAME, f"Mezi {len(rs)} skladbami je {unsure} nejistých. Zapsat i ty?", parent=self)
+            q = QMessageBox(QMessageBox.Icon.Question, APP_NAME, f"Nejisté nebo jen k vyčištění: {unsure} z {len(rs)}. Zapsat i ty?", parent=self)
             q.setInformativeText("Opravu jde pak vrátit tlačítkem Vrátit poslední opravu.")
             yes = q.addButton("Zapsat vše", QMessageBox.ButtonRole.AcceptRole)
             only = q.addButton("Jen rozpoznané", QMessageBox.ButtonRole.ActionRole)
@@ -745,17 +767,22 @@ class Window(QMainWindow):
                 return
         self.write(rs)
 
-    def write(self, rows, auto=False):
+    def write(self, rows, auto=False, log=""):
         if not rows:
             return
         opt = [store.get(k) for k in ("keep", "cover", "rename")]
         jobs = []
+        again = [r for r in rows if r.dirty()]       # po vyčištění se znovu vyhledají
         for r in rows:
+            if r in again:
+                r.first = (dict(r.r), r.cands)
             r.state = "writing"
             self.paint(r)
             jobs.append((r, r.path, dict(r.have), dict(r.r)))
         self.writing += 1
-        if auto and getattr(self, "auto_log", None) and self.running + len(self.queue) + self.writing > 1:
+        if log:
+            pass
+        elif auto and getattr(self, "auto_log", None) and self.running + len(self.queue) + self.writing > 1:
             log = self.auto_log             # jedno rozpoznávání = jedno vrácení
         else:
             log = store.undo_new()
@@ -782,7 +809,12 @@ class Window(QMainWindow):
             self.writing -= 1
             if not auto:
                 bad = len(jobs) - ok
-                self.toast.show_text(f"Opraveno: {ok}" + (f", chyba: {bad}" if bad else ""))
+                self.toast.show_text(("Vyčištěno" if again and len(again) == len(jobs) else "Opraveno") + f": {ok}" + (f", chyba: {bad}" if bad else "") + (". Teď znovu hledám." if again else ""))
+                redo = [r for r in again if r.state == "done" and self.index(r) >= 0]
+                for r in redo:
+                    r.log = log
+                if redo:
+                    self.enqueue(redo)
             self.later()
         workers.run(job, done, lambda e: done(0), "write")
         self.later()
@@ -807,7 +839,7 @@ class Window(QMainWindow):
 
     def undo(self):
         fs = store.undo_list()
-        if not fs or self.writing:
+        if not fs or self.writing or any(r.log for r in self.rows):
             return
         self.writing += 1
         self.later()
@@ -820,7 +852,10 @@ class Window(QMainWindow):
                 except Exception as e:  # noqa: BLE001 – soubor mezitím smazaný nebo přesunutý
                     left.append(f"{os.path.basename(x.get('path', '?'))}: {e}")
             os.remove(fs[-1])
-            return {k: (p, tags.raw(p)) for k, p in back.items()}, left
+            for k in back:                  # vyčištění a pak oprava mohly soubor přejmenovat dvakrát
+                for _i in range(4):
+                    back[k] = back.get(back[k], back[k])
+            return {k: (p, tags.raw(p)) for k, p in back.items() if os.path.exists(p)}, left
 
         def done(x):
             self.writing -= 1
@@ -830,7 +865,9 @@ class Window(QMainWindow):
                     self.paths.discard(os.path.normcase(r.path))
                     r.path, r.have = back[r.path]
                     self.paths.add(os.path.normcase(r.path))
-                    r.state = "check"
+                    r.state, r.note = "check", ""
+                    if not r.r:
+                        r.r, r.cands = r.first
                     self.judge(r)
                     self.paint(r)
             self.show_row(self.t.currentRow())
